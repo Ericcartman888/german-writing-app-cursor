@@ -6,7 +6,9 @@ import {
     GradeEssayRequest,
     GradeEssayResponse,
     NormalizedResult,
-    ExamType
+    ExamType,
+    EvaluationStatus,
+    generateTraceId
 } from '@/lib/schema';
 
 // ------------------------------------------------------------------
@@ -50,11 +52,17 @@ function getTaskUpperBound(
 // ------------------------------------------------------------------
 
 export async function POST(request: NextRequest) {
-    // #region agent log
-    fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/api/grade/route.ts:52',message:'API POST entry',data:{hasBody:true},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A'})}).catch(()=>{});
-    // #endregion
+    // 生成Trace ID
+    const traceId = generateTraceId();
+    console.log(`[API_GRADE][${traceId}] Request received`);
+    
     try {
         const body = await request.json() as GradeEssayRequest;
+        console.log(`[API_GRADE][${traceId}] Body parsed`, { 
+            hasText: !!body.text, 
+            hasTopic: !!body.topic,
+            examType: body.examType 
+        });
         // #region agent log
         fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/api/grade/route.ts:55',message:'Request body parsed',data:{hasText:!!body.text,hasTopic:!!body.topic,hasLevel:!!body.level,examType:body.examType},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'D'})}).catch(()=>{});
         // #endregion
@@ -66,18 +74,51 @@ export async function POST(request: NextRequest) {
             : 'goethe_b1';
 
         if (!text || !topic || !level) {
-            return NextResponse.json(
-                { success: false, error: 'Missing required fields: text, topic, level' },
-                { status: 400 }
-            );
+            console.error(`[API_GRADE][${traceId}] Validation failed: missing fields`);
+            return NextResponse.json({
+                success: false,
+                status: 'FAILED_FINAL' as EvaluationStatus,
+                trace_id: traceId,
+                error: 'Missing required fields: text, topic, level'
+            }, { status: 400 });
         }
 
         // 1. Execution Pipeline V2.1
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/api/grade/route.ts:70',message:'Before pipeline execution',data:{textLength:text.length,topicLength:topic.length},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-        // #endregion
+        console.log(`[API_GRADE][${traceId}] Starting pipeline execution`);
         const { evaluateB1Essay } = await import('@/lib/scoring/b1/evaluationPipeline');
-        const pipelineResult = await evaluateB1Essay({ text, topic, feedbackLanguage });
+        
+        let pipelineResult;
+        let pipelineStatus: EvaluationStatus = 'SUCCESS';
+        let warnings: string[] = [];
+        
+        try {
+            pipelineResult = await evaluateB1Essay({ text, topic, feedbackLanguage }, traceId);
+            console.log(`[API_GRADE][${traceId}] Pipeline completed successfully`);
+        } catch (error: any) {
+            console.error(`[API_GRADE][${traceId}] Pipeline failed:`, error.message);
+            pipelineStatus = error.message?.includes('timeout') || error.message?.includes('network') 
+                ? 'FAILED_RETRYABLE' 
+                : 'FAILED_FINAL';
+            
+            // 如果是可重试错误，返回给前端
+            if (pipelineStatus === 'FAILED_RETRYABLE') {
+                return NextResponse.json({
+                    success: false,
+                    status: pipelineStatus,
+                    trace_id: traceId,
+                    error: error.message || 'Pipeline execution failed',
+                    retry_message: '网络或服务暂时不可用，请稍后重试'
+                }, { status: 500 });
+            }
+            
+            // 最终失败
+            return NextResponse.json({
+                success: false,
+                status: 'FAILED_FINAL',
+                trace_id: traceId,
+                error: error.message || '批改失败，请稍后重试或联系客服'
+            }, { status: 500 });
+        }
         // #region agent log
         fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/api/grade/route.ts:72',message:'Pipeline result received',data:{hasScores:!!pipelineResult?.scores,hasErrors:!!pipelineResult?.sentence_errors,hasLanguageDetection:!!pipelineResult?.language_detection,hasTopicRelevance:!!pipelineResult?.topic_relevance,hasExaminerFeedback:!!pipelineResult?.examiner_feedback},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'D'})}).catch(()=>{});
         // #endregion
@@ -212,26 +253,31 @@ export async function POST(request: NextRequest) {
         }
 
         // 7. Response
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/api/grade/route.ts:185',message:'Before response',data:{hasNormalized:!!normalized,hasData:!!normalized},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A,B,C,D,E'})}).catch(()=>{});
-        // #endregion
+        console.log(`[API_GRADE][${traceId}] Preparing response`, { 
+            status: pipelineStatus,
+            hasData: !!normalized 
+        });
+        
         const response: GradeEssayResponse = {
             success: true,
+            status: pipelineStatus,
+            trace_id: traceId,
             examType,
             data: { ...normalized, debug_scores: scores } as any,
-            saved: savedData
+            saved: savedData,
+            warnings: warnings.length > 0 ? warnings : undefined
         };
 
         return NextResponse.json(response);
 
     } catch (error: any) {
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/api/grade/route.ts:194',message:'API error caught',data:{errorMessage:error?.message,errorName:error?.name,errorStack:error?.stack?.substring(0,200)},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A,B,C,D'})}).catch(()=>{});
-        // #endregion
-        console.error('API Error:', error);
-        return NextResponse.json(
-            { success: false, error: 'Internal Server Error', details: error.message },
-            { status: 500 }
-        );
+        console.error(`[API_GRADE][${traceId}] Unhandled error:`, error);
+        return NextResponse.json({
+            success: false,
+            status: 'FAILED_FINAL' as EvaluationStatus,
+            trace_id: traceId,
+            error: 'Internal Server Error',
+            details: error.message
+        }, { status: 500 });
     }
 }

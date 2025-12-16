@@ -27,7 +27,44 @@ export function getAIClient(): OpenAI {
 }
 
 /**
- * 尝试从大模型返回的内容中“捞出”一个 JSON 对象
+ * 增强的JSON修复层
+ * 尝试多种方法修复非标准JSON
+ */
+export function repairJSON(text: string): string {
+    if (!text) return '{}';
+    
+    // 1. 移除Markdown代码块标记
+    text = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '');
+    
+    // 2. 提取第一个完整的JSON对象
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start !== -1 && end !== -1 && end > start) {
+        text = text.slice(start, end + 1);
+    }
+    
+    // 3. 移除单行注释和多行注释
+    text = text.replace(/\/\/.*$/gm, '');
+    text = text.replace(/\/\*[\s\S]*?\*\//g, '');
+    
+    // 4. 移除尾随逗号（在对象/数组最后一个元素后）
+    text = text.replace(/,(\s*[}\]])/g, '$1');
+    
+    // 5. 修复常见的JSON错误
+    // 修复单引号为双引号（但要小心，避免破坏字符串内容）
+    text = text.replace(/'/g, '"');
+    
+    // 6. 修复未转义的控制字符
+    text = text.replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t');
+    
+    // 7. 确保键名被引号包裹
+    text = text.replace(/([{,]\s*)([a-zA-Z_$][a-zA-Z0-9_$]*)\s*:/g, '$1"$2":');
+    
+    return text;
+}
+
+/**
+ * 尝试从大模型返回的内容中"捞出"一个 JSON 对象
  * 容错处理：即使模型外层包裹了 Markdown 或废话，也能提取
  */
 export function cleanAndParseJSON(text: string): any {

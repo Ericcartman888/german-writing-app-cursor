@@ -101,13 +101,32 @@ export interface GradeEssayRequest {
     feedbackLanguage?: 'de' | 'zh' | 'en';
 }
 
+// 评估状态类型
+export type EvaluationStatus = 
+    | "SUCCESS"
+    | "PARTIAL_SUCCESS"
+    | "FAILED_RETRYABLE"
+    | "FAILED_FINAL";
+
+// Trace ID工具函数
+export function generateTraceId(): string {
+    const timestamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0];
+    const random = Math.random().toString(36).substring(2, 8);
+    return `b1-${timestamp}-${random}`;
+}
+
 export interface GradeEssayResponse {
     success: boolean;
+    status: EvaluationStatus;
+    trace_id: string;
     examType: ExamType;
     data?: NormalizedResult;
     saved?: any;
     error?: string;
     details?: string;
+    warnings?: string[];
+    retry_count?: number;
+    retry_message?: string;
 }
 
 // ------------------------------------------------------------------

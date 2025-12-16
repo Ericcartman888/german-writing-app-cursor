@@ -4,25 +4,21 @@ import { scoringChainB1 } from './scoringChainB1';
 import { calibrateB1 } from './calibrationB1';
 import { selectErrors } from './errorSelectionB1';
 
-export async function evaluateB1Essay(input: B1EssayInput): Promise<B1EvaluationResult> {
-    // #region agent log
-    fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'lib/scoring/b1/evaluationPipeline.ts:7',message:'Pipeline entry',data:{textLength:input.text.length,topicLength:input.topic.length},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
+export async function evaluateB1Essay(input: B1EssayInput, traceId?: string): Promise<B1EvaluationResult> {
+    console.log(`[EVAL_PIPELINE][${traceId || 'unknown'}] Starting evaluation`);
+    
     // Step 1: Pre-Analysis
-    const pre = await preAnalysisB1(input);
-    // #region agent log
-    fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'lib/scoring/b1/evaluationPipeline.ts:9',message:'Pre-analysis completed',data:{isGerman:pre.isGerman,coverageRatio:pre.coverageRatio,themaVerfehlt:pre.themaVerfehlt},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
+    const pre = await preAnalysisB1(input, traceId);
+    console.log(`[EVAL_PIPELINE][${traceId || 'unknown'}] Pre-analysis completed`);
 
     // Guard: If not German (<50%), fail early (or handle in scoringChain, but prompt spec implies scoringChain does detection too).
     // Implementation choice: Let scoringChain run for full feedback, OR fail fast.
     // The V2.1 spec doesn't explicitly restart, but preAnalysis is input to Calibration.
 
     // Step 2: Main Scoring
-    // #region agent log
-    fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'lib/scoring/b1/evaluationPipeline.ts:16',message:'Before scoring chain',data:{},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
-    // #endregion
-    const raw = await scoringChainB1(input);
+    console.log(`[EVAL_PIPELINE][${traceId || 'unknown'}] Starting scoring chain`);
+    const raw = await scoringChainB1(input, traceId);
+    console.log(`[EVAL_PIPELINE][${traceId || 'unknown'}] Scoring chain completed`);
     // #region agent log
     fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'lib/scoring/b1/evaluationPipeline.ts:17',message:'Scoring chain completed',data:{hasScores:!!raw?.scores,hasErrors:!!raw?.sentence_errors,hasFeatures:!!raw?.features,hasExaminerFeedback:!!raw?.examiner_feedback},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B,C'})}).catch(()=>{});
     // #endregion

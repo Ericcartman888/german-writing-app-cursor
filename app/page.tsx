@@ -55,6 +55,10 @@ export default function Home() {
   // 词数统计 (前端简单版)
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<NormalizedResult | null>(null);
+  const [traceId, setTraceId] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // 历史记录状态
   const [historyList, setHistoryList] = useState<any[]>([]);
@@ -171,7 +175,7 @@ export default function Home() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleGrade = async () => {
+  const handleGrade = async (attempt: number = 0) => {
     if (!text.trim()) {
       alert('请输入德语作文');
       return;
@@ -181,8 +185,18 @@ export default function Home() {
       return;
     }
 
+    const maxRetries = 2; // 最多重试2次（总共3次尝试）
+    
     setLoading(true);
     setResult(null);
+    setErrorMessage(null);
+    setRetryMessage(null);
+    setRetryCount(attempt);
+
+    // 如果是重试，显示提示
+    if (attempt > 0) {
+      setRetryMessage(`正在重新尝试批改（第 ${attempt + 1} 次 / 共 ${maxRetries + 1} 次）...`);
+    }
 
     try {
       const payload: GradeEssayRequest = {
@@ -200,27 +214,65 @@ export default function Home() {
       });
 
       const json: GradeEssayResponse = await res.json();
-      // #region agent log
-      fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/page.tsx:125',message:'API response received',data:{success:json.success,hasData:!!json.data,hasError:!!json.error,status:res.status},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A,B,C,D'})}).catch(()=>{});
-      // #endregion
+      
+      // 保存Trace ID
+      if (json.trace_id) {
+        setTraceId(json.trace_id);
+      }
 
-      if (!json.success || !json.data) {
-        // #region agent log
-        fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/page.tsx:127',message:'API response indicates failure',data:{error:json.error,details:json.details},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A,B,C,D'})}).catch(()=>{});
-        // #endregion
-        console.error(json);
-        alert('批改失败：' + (json.error || '未知错误'));
-      } else {
+      // 处理成功情况
+      if (json.success && json.data) {
         setResult(json.data);
+        setRetryCount(0);
+        setRetryMessage(null);
+        
+        // 显示警告（如果有）
+        if (json.warnings && json.warnings.length > 0) {
+          console.warn('批改警告:', json.warnings);
+        }
+        
+        // 如果是部分成功，显示提示
+        if (json.status === 'PARTIAL_SUCCESS') {
+          setRetryMessage('本次生成了简化版报告（已包含评分与核心建议），部分功能可能受限。');
+          setTimeout(() => setRetryMessage(null), 5000);
+        }
+        
         // 智能弹窗逻辑：批改成功后检查是否需要显示问卷
         checkAndShowFeedbackSurvey();
+        return;
+      }
+
+      // 处理失败情况
+      const isRetryable = json.status === 'FAILED_RETRYABLE' && attempt < maxRetries;
+      
+      if (isRetryable) {
+        // 可重试错误：等待后自动重试
+        const delay = Math.min(1000 * Math.pow(2, attempt), 3000);
+        setRetryMessage(`批改遇到临时问题，${Math.round(delay / 1000)}秒后自动重试...`);
+        
+        await new Promise(resolve => setTimeout(resolve, delay));
+        return handleGrade(attempt + 1);
+      } else {
+        // 不可重试或已达到最大重试次数
+        const errorMsg = json.error || json.retry_message || '批改失败';
+        setErrorMessage(attempt >= maxRetries 
+          ? `抱歉，经过 ${maxRetries + 1} 次尝试后仍无法完成批改。${errorMsg}。如问题持续，请联系客服。`
+          : errorMsg
+        );
+        console.error('批改失败:', json);
       }
     } catch (err: any) {
-      // #region agent log
-      fetch('http://127.0.0.1:7243/ingest/921b983f-7387-4562-9cf6-799362b1c98b',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'app/page.tsx:133',message:'Frontend request error',data:{errorMessage:err?.message,errorName:err?.name},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A,B'})}).catch(()=>{});
-      // #endregion
-      console.error(err);
-      alert('请求失败，请检查网络');
+      // 网络错误：如果是前两次尝试，自动重试
+      if (attempt < maxRetries) {
+        const delay = Math.min(1000 * Math.pow(2, attempt), 3000);
+        setRetryMessage(`网络请求失败，${Math.round(delay / 1000)}秒后自动重试...`);
+        
+        await new Promise(resolve => setTimeout(resolve, delay));
+        return handleGrade(attempt + 1);
+      } else {
+        setErrorMessage(`抱歉，经过 ${maxRetries + 1} 次尝试后仍无法连接服务器。请检查网络连接后重试。`);
+        console.error('请求失败:', err);
+      }
     } finally {
       setLoading(false);
     }
@@ -413,7 +465,7 @@ export default function Home() {
 
               {/* Action Button */}
               <button
-                onClick={handleGrade}
+                onClick={() => handleGrade(0)}
                 disabled={loading}
                 className={`w-full py-3 rounded-lg font-semibold text-white transition-all
                   ${loading
@@ -428,7 +480,38 @@ export default function Home() {
 
           {/* 右侧：结果区 */}
           <div className="space-y-6">
-            {loading && <GradingLoader />}
+            {loading && (
+              <div>
+                <GradingLoader />
+                {retryMessage && (
+                  <div className="mt-4 p-4 bg-blue-50 border-l-4 border-blue-500 rounded-lg">
+                    <p className="text-blue-700 text-sm">{retryMessage}</p>
+                  </div>
+                )}
+              </div>
+            )}
+            
+            {/* 错误提示 */}
+            {errorMessage && !loading && (
+              <div className="bg-red-50 border-l-4 border-red-500 p-6 rounded-xl shadow-sm">
+                <h3 className="text-red-700 font-bold text-lg mb-2">❌ 批改失败</h3>
+                <p className="text-red-600 mb-3">{errorMessage}</p>
+                {traceId && (
+                  <p className="text-xs text-red-500 mt-2">
+                    分析编号: <code className="bg-red-100 px-2 py-1 rounded">{traceId}</code>
+                  </p>
+                )}
+                <button
+                  onClick={() => {
+                    setErrorMessage(null);
+                    handleGrade(0);
+                  }}
+                  className="mt-4 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
+                >
+                  重新尝试
+                </button>
+              </div>
+            )}
 
             {!loading && !result && (
               <div className="h-full flex items-center justify-center text-gray-400 border-2 border-dashed border-gray-200 rounded-xl min-h-[400px]">
@@ -438,6 +521,19 @@ export default function Home() {
 
             {!loading && result && (
               <div className="animate-fade-in-up space-y-6">
+                {/* Trace ID显示 */}
+                {traceId && (
+                  <div className="text-xs text-gray-400 text-right mb-2">
+                    分析编号: <code className="bg-gray-100 px-2 py-1 rounded">{traceId}</code>
+                  </div>
+                )}
+                
+                {/* 部分成功提示 */}
+                {retryMessage && (
+                  <div className="bg-yellow-50 border-l-4 border-yellow-500 p-4 rounded-lg">
+                    <p className="text-yellow-700 text-sm">⚠️ {retryMessage}</p>
+                  </div>
+                )}
 
                 {/* 语言检测拦截 */}
                 {result.is_german === false && (
